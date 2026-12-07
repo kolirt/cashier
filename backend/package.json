@@ -1,0 +1,11 @@
+{
+    "$schema": "https://www.schemastore.org/package.json",
+    "private": true,
+    "devDependencies": {
+        "chokidar": "^5.0.0",
+        "concurrently": "^9.2.1"
+    },
+    "engines": {
+        "node": ">=22"
+    }
+}

@@ -1,0 +1,87 @@
+# Panda Cashier — nginx (етап 15, деплой).
+#
+# Архітектура доменів:
+#   cashier.example.com        — адмінка (статичний Vue-SPA із app/dist)
+#   api.cashier.example.com    — CRM API (config('app.url') бекенду) + WebSocket (Reverb)
+#   api.{домен-магазину}       — storefront API кожного магазину (резолв по Host)
+#
+# Бекенд (pm2, backend/pm2.config.cjs):
+#   Octane (RoadRunner)  → 127.0.0.1:8000
+#   Reverb (WebSocket)   → 127.0.0.1:8080   (pm2 слухає 0.0.0.0:8080)
+#   Horizon              → черги (без HTTP)
+#
+# TLS/DNS: сертифікати й proxied-DNS (включно з wildcard `api.*`) — на Cloudflare
+# (proxy + TLS «Full»). Тут — origin-конфіг; за потреби додай ssl_certificate.
+
+# ── Спільний upstream Octane ────────────────────────────────────────────────
+upstream cashier_octane {
+    server 127.0.0.1:8000;
+    keepalive 32;
+}
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# ── Адмінка: статичний SPA ──────────────────────────────────────────────────
+server {
+    listen 80;
+    server_name cashier.example.com;
+
+    root /var/www/kolirt/panda/cashier-new/app/dist;
+    index index.html;
+
+    # SPA history-fallback: усі невідомі шляхи віддають index.html.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Кеш незмінних асетів (Vite хешує імена).
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    # noindex — адмінка закрита від пошуковиків (див. .robots.<mode>.txt).
+    add_header X-Robots-Tag "noindex, nofollow" always;
+}
+
+# ── API: CRM (api.cashier.example.com) + storefront (api.*) + Reverb ─────────
+# Один server-блок обслуговує і CRM-домен, і всі storefront-домени магазинів.
+# Бекенд сам розрізняє їх: CRM-група прибита до config('app.url')
+# (= api.cashier.example.com), storefront-група резолвить магазин за Host.
+server {
+    listen 80;
+    server_name api.cashier.example.com api.*;
+
+    client_max_body_size 32m;   # завантаження фото каталогу
+
+    # Reverb WebSocket (laravel-echo → wsHost=api.{...}, wsPort=443 через CF).
+    # Reverb за замовчуванням слухає шляхи /app/{key} та /apps/{id}/events.
+    location ~ ^/(app|apps)/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;   # довгі WS-з'єднання
+        proxy_send_timeout 3600s;
+    }
+
+    # Усе інше — до Octane. Host передається як є, щоб ShopByHostMiddleware
+    # зміг зіставити магазин за доменом (api.{домен} → {домен}).
+    location / {
+        proxy_pass http://cashier_octane;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_read_timeout 60s;
+    }
+}

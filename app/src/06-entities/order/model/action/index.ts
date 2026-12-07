@@ -1,0 +1,1 @@
+export { useCreateReturnReceiptAction } from './useCreateReturnReceiptAction'

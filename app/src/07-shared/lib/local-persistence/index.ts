@@ -1,0 +1,1 @@
+export { useLocalPersistence } from './useLocalPersistence'
